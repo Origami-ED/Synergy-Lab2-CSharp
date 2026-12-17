@@ -1,7 +1,6 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using System.Security.Cryptography;
-using System.Text;
 
 namespace Lab2_Part3.Controllers
 {
@@ -16,22 +15,23 @@ namespace Lab2_Part3.Controllers
             _context = context;
         }
 
-        // POST: user (Создание)
         [HttpPost]
-        public async Task<IActionResult> CreateUser([FromBody] User user)
+        public async Task<IActionResult> CreateUser([FromBody] UserRequest request)
         {
-            if (await _context.Users.AnyAsync(u => u.Login == user.Login))
-                return BadRequest(new { message = "Пользователь с таким логином уже существует" });
+            string login = request.Login.Trim();
+            if (await _context.Users.AnyAsync(u => u.Login == login))
+                return Conflict(new { message = "Пользователь с таким логином уже существует" });
 
-            user.PassHash = HashPassword(user.PassHash);
+            var user = new User { Login = login, PassHash = request.PassHash.ToLowerInvariant() };
             _context.Users.Add(user);
-            await _context.SaveChangesAsync();
+            if (!await SaveChangesAsync())
+                return Conflict(new { message = "Пользователь с таким логином уже существует" });
 
-            return Ok(new { message = "Пользователь успешно создан", id = user.Id });
+            return CreatedAtAction(nameof(GetUser), new { id = user.Id },
+                new { message = "Пользователь успешно создан", id = user.Id });
         }
 
-        // GET: user/{id} (Чтение)
-        [HttpGet("{id}")]
+        [HttpGet("{id:int}")]
         public async Task<IActionResult> GetUser(int id)
         {
             var user = await _context.Users.FindAsync(id);
@@ -39,22 +39,25 @@ namespace Lab2_Part3.Controllers
             return Ok(new { user.Id, user.Login });
         }
 
-        // PUT: user/{id} (Обновление)
-        [HttpPut("{id}")]
-        public async Task<IActionResult> UpdateUser(int id, [FromBody] User updatedUser)
+        [HttpPut("{id:int}")]
+        public async Task<IActionResult> UpdateUser(int id, [FromBody] UserRequest request)
         {
             var user = await _context.Users.FindAsync(id);
             if (user == null) return NotFound(new { message = "Пользователь не найден" });
 
-            user.Login = updatedUser.Login;
-            user.PassHash = HashPassword(updatedUser.PassHash);
+            string login = request.Login.Trim();
+            if (await _context.Users.AnyAsync(u => u.Login == login && u.Id != id))
+                return Conflict(new { message = "Пользователь с таким логином уже существует" });
 
-            await _context.SaveChangesAsync();
+            user.Login = login;
+            user.PassHash = request.PassHash.ToLowerInvariant();
+            if (!await SaveChangesAsync())
+                return Conflict(new { message = "Пользователь с таким логином уже существует" });
+
             return Ok(new { message = "Данные пользователя обновлены" });
         }
 
-        // DELETE: user/{id} (Удаление)
-        [HttpDelete("{id}")]
+        [HttpDelete("{id:int}")]
         public async Task<IActionResult> DeleteUser(int id)
         {
             var user = await _context.Users.FindAsync(id);
@@ -65,12 +68,19 @@ namespace Lab2_Part3.Controllers
             return Ok(new { message = "Пользователь удален" });
         }
 
-        private string HashPassword(string password)
+        private async Task<bool> SaveChangesAsync()
         {
-            using var sha256 = SHA256.Create();
-            var bytes = Encoding.UTF8.GetBytes(password);
-            var hash = sha256.ComputeHash(bytes);
-            return Convert.ToBase64String(hash);
+            try
+            {
+                await _context.SaveChangesAsync();
+                return true;
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is SqliteException
+                { SqliteExtendedErrorCode: 2067 })
+            {
+                // Уникальный индекс защищает от дубликатов даже при параллельных запросах.
+                return false;
+            }
         }
     }
 }
