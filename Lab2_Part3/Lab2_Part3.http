@@ -1,6 +1,27 @@
 @Lab2_Part3_HostAddress = http://localhost:5007
 
-GET {{Lab2_Part3_HostAddress}}/weatherforecast/
-Accept: application/json
+POST {{Lab2_Part3_HostAddress}}/user
+Content-Type: application/json
+
+{
+  "Login": "example_user",
+  "PassHash": "029eafbd1bd2fdead4e3a0323684fbd342a6e9e8223d0cbddfb7229e1055ed8b"
+}
 
 ###
+
+GET {{Lab2_Part3_HostAddress}}/user/1
+
+###
+
+PUT {{Lab2_Part3_HostAddress}}/user/1
+Content-Type: application/json
+
+{
+  "Login": "updated_user",
+  "PassHash": "029eafbd1bd2fdead4e3a0323684fbd342a6e9e8223d0cbddfb7229e1055ed8b"
+}
+
+###
+
+DELETE {{Lab2_Part3_HostAddress}}/user/1

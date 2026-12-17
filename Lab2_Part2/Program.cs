@@ -1,42 +1,55 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
 using Microsoft.EntityFrameworkCore;
-using System.Threading.Tasks;
 
 namespace Lab2_Part2
 {
-    // 1. Сущность (Entity)
+    public class Author
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
+    }
+
     public class Book
     {
         public int Id { get; set; }
         public string Title { get; set; } = string.Empty;
-        public string Author { get; set; } = string.Empty;
+        public int AuthorId { get; set; }
+        public Author Author { get; set; } = null!;
         public decimal Price { get; set; }
     }
 
-    // 2. Контекст базы данных (EF Core)
     public class AppDbContext : DbContext
     {
-        public DbSet<Book> Books { get; set; }
-        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        public DbSet<Book> Books => Set<Book>();
+        public DbSet<Author> Authors => Set<Author>();
+
+        protected override void OnConfiguring(DbContextOptionsBuilder options)
         {
-            // Используем локальный файл SQLite
-            optionsBuilder.UseSqlite("Data Source=library.db");
+            options.UseSqlite(Environment.GetEnvironmentVariable("LAB2_LIBRARY_DB")
+                ?? "Data Source=library-v2.db");
+        }
+
+        protected override void OnModelCreating(ModelBuilder builder)
+        {
+            builder.Entity<Author>().Property(a => a.Name).IsRequired();
+            builder.Entity<Book>().Property(b => b.Title).IsRequired();
+            builder.Entity<Book>().HasOne(b => b.Author).WithMany()
+                .HasForeignKey(b => b.AuthorId).OnDelete(DeleteBehavior.Restrict);
         }
     }
 
-    // 3. Обобщенный интерфейс репозитория
     public interface IRepository<T> where T : class
     {
+        T? GetById(int id);
+        IEnumerable<T> GetAll();
+        void Add(T entity);
+        void Update(T entity);
+        void Delete(int id);
         Task<T?> GetByIdAsync(int id);
         Task<IEnumerable<T>> GetAllAsync();
         Task AddAsync(T entity);
-        void Update(T entity);
-        void Delete(int id);
+        Task DeleteAsync(int id);
     }
 
-    // 4. Реализация Generic Repository
     public class EfRepository<T> : IRepository<T> where T : class
     {
         protected readonly AppDbContext _context;
@@ -48,14 +61,31 @@ namespace Lab2_Part2
             _dbSet = context.Set<T>();
         }
 
+        public T? GetById(int id) => _dbSet.Find(id);
+        public IEnumerable<T> GetAll() => _dbSet.ToList();
+        public void Add(T entity) => _dbSet.Add(entity);
+        public void Update(T entity) => _dbSet.Update(entity);
+        public void Delete(int id)
+        {
+            var entity = GetById(id);
+            if (entity != null) _dbSet.Remove(entity);
+        }
+
         public async Task<T?> GetByIdAsync(int id) => await _dbSet.FindAsync(id);
         public async Task<IEnumerable<T>> GetAllAsync() => await _dbSet.ToListAsync();
-        public async Task AddAsync(T entity) { await _dbSet.AddAsync(entity); await _context.SaveChangesAsync(); }
-        public void Update(T entity) { _dbSet.Update(entity); _context.SaveChanges(); }
-        public void Delete(int id) { var entity = _dbSet.Find(id); if (entity != null) { _dbSet.Remove(entity); _context.SaveChanges(); } }
+
+        public async Task AddAsync(T entity)
+        {
+            await _dbSet.AddAsync(entity);
+        }
+
+        public async Task DeleteAsync(int id)
+        {
+            var entity = await GetByIdAsync(id);
+            if (entity != null) _dbSet.Remove(entity);
+        }
     }
 
-    // 5. Специализированный репозиторий для книг
     public interface IBookRepository : IRepository<Book>
     {
         Task<IEnumerable<Book>> GetBooksByAuthorAsync(string author);
@@ -64,45 +94,81 @@ namespace Lab2_Part2
     public class BookRepository : EfRepository<Book>, IBookRepository
     {
         public BookRepository(AppDbContext context) : base(context) { }
+
         public async Task<IEnumerable<Book>> GetBooksByAuthorAsync(string author)
         {
-            return await _context.Books.Where(b => b.Author.Contains(author)).ToListAsync();
+            return await _context.Books.Include(b => b.Author)
+                .Where(b => b.Author.Name.Contains(author)).ToListAsync();
         }
     }
 
-    // 6. Главная программа для теста
+    // Оба репозитория используют один контекст и сохраняют изменения вместе.
+    public class UnitOfWork
+    {
+        private readonly AppDbContext _context;
+        public IRepository<Author> Authors { get; }
+        public IBookRepository Books { get; }
+
+        public UnitOfWork(AppDbContext context)
+        {
+            _context = context;
+            Authors = new EfRepository<Author>(context);
+            Books = new BookRepository(context);
+        }
+
+        public Task<int> SaveChangesAsync() => _context.SaveChangesAsync();
+    }
+
     class Program
     {
-        static async Task Main(string[] args)
+        static async Task Main()
         {
-            // Создаем БД при первом запуске
-            using (var context = new AppDbContext())
-            {
-                context.Database.EnsureCreated();
-            }
+            using var context = new AppDbContext();
+            await context.Database.EnsureCreatedAsync();
+            var unit = new UnitOfWork(context);
+            var tolstoy = new Author { Name = "Толстой" };
+            var dostoevsky = new Author { Name = "Достоевский" };
+            var first = new Book { Title = "Война и мир", Author = tolstoy, Price = 1500 };
+            var second = new Book { Title = "Преступление и наказание", Author = dostoevsky, Price = 1200 };
 
-            using (var context = new AppDbContext())
-            {
-                var bookRepo = new BookRepository(context);
+            await unit.Authors.AddAsync(tolstoy);
+            await unit.Authors.AddAsync(dostoevsky);
+            await unit.Books.AddAsync(first);
+            await unit.Books.AddAsync(second);
+            int saved = await unit.SaveChangesAsync();
+            Console.WriteLine($"CREATE: добавлены авторы и книги; Unit of Work сохранил {saved} записи.");
+            Console.WriteLine($"ID книг: {first.Id}, {second.Id}");
 
-                Console.WriteLine("Добавление книг...");
-                await bookRepo.AddAsync(new Book { Title = "Война и мир", Author = "Толстой", Price = 1500 });
-                await bookRepo.AddAsync(new Book { Title = "Преступление и наказание", Author = "Достоевский", Price = 1200 });
+            context.ChangeTracker.Clear();
+            Console.WriteLine("\nREAD: все книги:");
+            foreach (var book in await unit.Books.GetAllAsync())
+                Console.WriteLine($"- {book.Id}: {book.Title} - {book.Price} руб.");
 
-                Console.WriteLine("\nСписок всех книг:");
-                var allBooks = await bookRepo.GetAllAsync();
-                foreach (var b in allBooks) Console.WriteLine($"- {b.Title} ({b.Author}) - {b.Price} руб.");
+            var found = await unit.Books.GetByIdAsync(first.Id)
+                ?? throw new InvalidOperationException("Книга не найдена");
+            Console.WriteLine($"READ по ID {found.Id}: {found.Title}");
 
-                Console.WriteLine("\nПоиск книг автора 'Толстой':");
-                var tolstoyBooks = await bookRepo.GetBooksByAuthorAsync("Толстой");
-                foreach (var b in tolstoyBooks) Console.WriteLine($"- {b.Title}");
+            Console.WriteLine("\nПоиск по автору Толстой:");
+            foreach (var book in await unit.Books.GetBooksByAuthorAsync("Толстой"))
+                Console.WriteLine($"- {book.Title} ({book.Author.Name})");
 
-                Console.WriteLine("\nУдаление книги с ID=1...");
-                bookRepo.Delete(1);
+            found.Price = 1750;
+            unit.Books.Update(found);
+            await unit.SaveChangesAsync();
+            context.ChangeTracker.Clear();
+            var updated = await unit.Books.GetByIdAsync(first.Id);
+            if (updated?.Price != 1750) throw new InvalidOperationException("UPDATE не выполнен");
+            Console.WriteLine($"\nUPDATE: ID {first.Id}, новая цена {updated.Price} руб.");
 
-                Console.WriteLine("\nОставшиеся книги:");
-                foreach (var b in await bookRepo.GetAllAsync()) Console.WriteLine($"- {b.Title}");
-            }
+            await unit.Books.DeleteAsync(first.Id);
+            await unit.SaveChangesAsync();
+            context.ChangeTracker.Clear();
+            if (await unit.Books.GetByIdAsync(first.Id) != null)
+                throw new InvalidOperationException("DELETE не выполнен");
+            Console.WriteLine($"DELETE: книга ID {first.Id} удалена.");
+            Console.WriteLine("\nОставшиеся книги:");
+            foreach (var book in await unit.Books.GetAllAsync())
+                Console.WriteLine($"- {book.Id}: {book.Title}");
         }
     }
 }
